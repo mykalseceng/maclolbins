@@ -579,6 +579,7 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
 .names { display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 6px; font-size: 12.5px; }
 .names .linkbtn { font-family: var(--mono); font-size: 12px; }
 .sub-h { font-size: 12px; font-weight: 600; margin: 14px 0 2px; }
+.sub-lbl { font-size: 11.5px; font-weight: 500; color: var(--text2); margin: 10px 0 0; }
 
 /* Bottom bars */
 .bottom { grid-column: 2; grid-row: 3; border-top: 0.5px solid var(--sep); min-width: 0; }
@@ -782,7 +783,7 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
     <li><svg class="g f c-ent"><use href="#g-shield"/></svg><span><b>Private entitlements.</b> Holds Apple-internal, TCC, SIP or task-port keys.</span></li>
     <li><svg class="g c-ent"><use href="#g-shield"/></svg><span><b>Entitlements.</b> Holds only public entitlement keys.</span></li>
     <li><svg class="g f c-tcc"><use href="#g-privacy"/></svg><span><b>TCC grant.</b> This Mac's privacy database allows it a protected service, such as Full Disk Access.</span></li>
-    <li><svg class="g c-tcc"><use href="#g-privacy"/></svg><span><b>TCC entitlements.</b> Holds a private TCC entitlement. Those that grant services skip the prompt.</span></li>
+    <li><svg class="g c-tcc"><use href="#g-privacy"/></svg><span><b>TCC entitlements.</b> Holds a private TCC entitlement that grants access to protected services without a prompt.</span></li>
     <li><svg class="g c-inj"><use href="#g-inject"/></svg><span><b>Weakened runtime.</b> Holds an entitlement that lets other code be injected into it or attach to it.</span></li>
     <li><svg class="g c-xpc"><use href="#g-xpc"/></svg><span><b>XPC server candidate.</b> launchd registers a Mach service for this executable and the scan found static listener evidence. Reachability and authorization are not tested.</span></li>
     <li><svg class="g c-muted"><use href="#g-code"/></svg><span><b>Script.</b> Interpreted text; scripts carry no code signature.</span></li>
@@ -826,7 +827,17 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
   let nextId = 0;
   const nodes = new Map();
   const files = [];
-  const blankStats = () => ({ files: 0, ev: 0, lol: 0, setid: 0, priv: 0, script: 0, unsigned: 0, shim: 0, tcc: 0, weak: 0 });
+  const blankStats = () => ({ files: 0, ev: 0, cliEv: 0, daemon: 0, lol: 0, setid: 0, priv: 0, script: 0, unsigned: 0, shim: 0, tcc: 0, weak: 0 });
+  const NON_DAEMON_SBIN_D = /(?:configad|add|find|gid|id|passwd|password|sched|std)$/i;
+
+  function isDaemon(f) {
+    if ((f.xpc || []).length > 0) return true;
+    if (f.path.startsWith('/usr/sbin/')) {
+      const name = f.path.slice('/usr/sbin/'.length);
+      if (!name.includes('/') && name.endsWith('d') && !NON_DAEMON_SBIN_D.test(name)) return true;
+    }
+    return false;
+  }
 
   function makeDir(path, name, parent) {
     const n = { id: nextId++, path, name, parent, dir: true, kids: [], kidMap: new Map(), st: blankStats() };
@@ -841,6 +852,7 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
     return {
       lol: !!f.note,
       ev: f.score > 0,
+      daemon: isDaemon(f),
       caps: f.capabilities.map((c) => c.id),
       suid: f.flags.includes('setuid'),
       sgid: f.flags.includes('setgid'),
@@ -854,7 +866,7 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
       statOk: f.perms != null,
       weak: Object.keys(D.runtime_weakeners).filter((k) => f.entitlements[k] === true),
       xpc: (f.xpc || []).length > 0,
-      tccEnt: keys.some((k) => k.startsWith('com.apple.private.tcc.')),
+      tccEnt: f.flags.includes('tcc-entitled'),
       tccGrant: f.tcc.filter((g) => g.auth === 'allowed').length,
     };
   }
@@ -877,6 +889,8 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
     for (let a = cur; a; a = a.parent) {
       a.st.files++;
       if (t.ev) a.st.ev++;
+      if (t.ev && !t.daemon) a.st.cliEv++;
+      if (t.daemon) a.st.daemon++;
       if (t.lol) a.st.lol++;
       if (t.suid || t.sgid) a.st.setid++;
       if (t.priv) a.st.priv++;
@@ -899,9 +913,12 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
   const depth = (n) => chainFrom(n).length - 1;
 
   const SMART = [
-    { key: 'evidence', label: 'With evidence', glyph: 'code', cls: 'c-xpc',
-      test: (t) => t.ev,
-      blurb: 'Binaries with at least one capability or privilege signal, strongest evidence first. The rest of the report has an evidence score of 0.' },
+    { key: 'cli', label: 'CLI tools with evidence', glyph: 'code', cls: 'c-xpc',
+      test: (t) => t.ev && !t.daemon,
+      blurb: 'Invocable CLI tools with at least one capability or privilege signal, strongest evidence first (excluding launchd daemons and XPC targets).' },
+    { key: 'daemons', label: 'Daemons & XPC targets', glyph: 'xpc', cls: 'c-xpc',
+      test: (t) => t.daemon,
+      blurb: 'Launchd daemons and XPC server candidates for local privilege escalation research, strongest evidence first.' },
     { key: 'notes', label: 'With worked commands', glyph: 'lol', cls: 'c-lol', fill: true,
       test: (t) => t.lol,
       blurb: 'Binaries the catalogue has hand-written abuse notes and worked commands for.' },
@@ -926,7 +943,8 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
   ];
   const byScore = (a, b) => b.f.score - a.f.score || byName(a, b);
   for (const s of SMART) s.items = files.filter((n) => s.test(n.t));
-  SMART.find((x) => x.key === 'evidence').items.sort(byScore);
+  SMART.find((x) => x.key === 'cli').items.sort(byScore);
+  SMART.find((x) => x.key === 'daemons').items.sort(byScore);
   /* One folder per capability rule that matched anything, strongest evidence first. */
   const CAP_SMART = Object.values(CAPS).map((c) => ({
     key: `cap:${c.id}`, label: c.title, glyph: 'code', cls: 'c-xpc',
@@ -1642,7 +1660,8 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
 
   function statRows(st, clickable) {
     const rows = [
-      ['evidence', 'code', 'c-xpc', false, 'With evidence', st.ev],
+      ['cli', 'code', 'c-xpc', false, 'CLI tools with evidence', st.cliEv],
+      ['daemons', 'xpc', 'c-xpc', false, 'Daemons & XPC targets', st.daemon],
       ['notes', 'lol', 'c-lol', true, 'With worked commands', st.lol],
       ['setid', 'key', 'c-suid', false, 'Setuid or setgid', st.setid],
       ['private', 'shield', 'c-ent', true, 'Private entitlements', st.priv],
@@ -1703,17 +1722,23 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
       ['Scanned as:', `<span class="mono">${esc(F.user)}</span>`],
       ['Dev tools:', F.developer_dir === 'none' ? 'Not installed' : `<span class="mono">${esc(F.developer_dir)}</span>`],
     ]);
-    const scope = '<p class="note" style="margin-top:0">The probe inventories every executable on this Mac\'s default PATH, read from /etc/paths and /etc/paths.d. The report lists every Apple binary on it, ranked by evidence: capabilities (from symbol names and library paths found in each binary) and privilege signals.</p>' + kv([
+    const scope = '<p class="note" style="margin-top:0">The probe inventories every executable on this Mac\'s default PATH, read from /etc/paths and /etc/paths.d, plus stock macOS helpers outside PATH. The report lists every Apple binary found, ranked by evidence: capabilities (from symbol names and library paths found in each binary) and privilege signals.</p>' + kv([
       ['PATH:', `<div class="names">${D.scan_dirs.map((p) => (nodes.has(p) ? goBtn(p) : `<span class="muted mono">${esc(p)}</span>`)).join('')}</div>`],
       ['Inventoried:', `${fmtNum(D.inventoried)} executables, ${fmtNum(files.length)} in the report`],
       ['Catalogue:', `${esc(D.catalog_version)}, ${Object.keys(CAPS).length} capability rules, ${Object.keys(NOTES).length} notes`],
       ['Tool:', esc(D.tool_version)],
     ]);
-    const strongest = [...files].sort(byScore).slice(0, 15);
-    return inspectHeader(root, 'Scanned host', `${fmtNum(files.length)} Apple binaries on PATH`) +
+    const strongestCli = files.filter((n) => n.t.ev && !n.t.daemon).sort(byScore).slice(0, 15);
+    const strongestDaemons = files.filter((n) => n.t.daemon && n.t.ev).sort(byScore).slice(0, 15);
+    const strongest =
+      `<h4 class="sub-h">Strongest evidence</h4>` +
+      `<p class="sub-lbl">Invocable CLI tools (LOLBins)</p>` +
+      (strongestCli.length ? nameList(strongestCli) : '<p class="muted" style="margin:4px 0 0;font-size:12px">None with evidence.</p>') +
+      `<p class="sub-lbl">Launchd daemons &amp; XPC targets (LPE research)</p>` +
+      (strongestDaemons.length ? nameList(strongestDaemons) : '<p class="muted" style="margin:4px 0 0;font-size:12px">None with evidence.</p>');
+    return inspectHeader(root, 'Scanned host', `${fmtNum(files.length)} Apple binaries`) +
       secs(sec('host', 'Host', null, host) + secHostTcc() +
-      sec('found', 'Apple binaries on this Mac', `${fmtNum(files.length)} binaries`, statRows(root.st, true) +
-        `<h4 class="sub-h">Strongest evidence</h4>${nameList(strongest)}`) +
+      sec('found', 'Apple binaries on this Mac', `${fmtNum(files.length)} binaries`, statRows(root.st, true) + strongest) +
       sec('scope', 'Probe scope', null, scope));
   }
 
@@ -1870,7 +1895,7 @@ details.sec > summary:focus-visible { outline-offset: -2px; }
       const s = smartByKey.get(state.folder);
       title = s.label; sub = 'Smart folder'; status = `${s.items.length} ${s.items.length === 1 ? 'item' : 'items'}`;
     } else {
-      title = `Searching “${state.query}”`; sub = 'All Apple binaries on PATH'; status = `${listItems.length} matches`;
+      title = `Searching “${state.query}”`; sub = 'All Apple binaries'; status = `${listItems.length} matches`;
     }
     if (narrow()) {
       if (state.mpane === 'inspector' && n) { title = n === root ? D.facts.hostname : n.name; sub = n.path; }

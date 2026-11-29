@@ -1,6 +1,23 @@
 import pytest
 
-from maclolbins.views import entitlement_info
+from maclolbins.views import entitlement_info, explain_entitlement
+
+
+def test_explain_entitlement_is_consistently_case_insensitive():
+    lower = explain_entitlement("com.apple.security.cs.disable-library-validation")
+    mixed = explain_entitlement("Com.Apple.Security.CS.Disable-Library-Validation")
+    assert mixed["key"] == "Com.Apple.Security.CS.Disable-Library-Validation"
+    assert mixed["documented"] is True
+    assert mixed["namespace"] == lower["namespace"] == "Hardened runtime"
+    assert mixed["apple_docs_url"] == lower["apple_docs_url"]
+    assert mixed["weakens_runtime"] == lower["weakens_runtime"]
+    assert mixed["weakens_runtime"] is not None
+
+    undocumented = explain_entitlement("Com.Apple.Private.TCC.Allow")
+    assert undocumented["documented"] is False
+    assert undocumented["namespace"] == "Private TCC"
+    assert undocumented["apple_docs_url"] is None
+    assert undocumented["weakens_runtime"] is None
 
 
 @pytest.mark.parametrize(

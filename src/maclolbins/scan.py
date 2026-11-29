@@ -6,11 +6,10 @@ from pathlib import Path
 from typing import TypedDict
 
 from maclolbins.catalog import Catalog, Note
-from maclolbins.entitlements import runtime_weakeners
+from maclolbins.entitlements import runtime_weakeners, tcc_grant_entitlements
 from maclolbins.probe import FileRecord, ProbeOutput, TccGrant, TccSnapshot
 
 SCHEMA_VERSION = 7
-TCC_ENTITLEMENT = "com.apple.private.tcc."
 PRIVATE_ENTITLEMENTS = ("com.apple.private.", "com.apple.rootless.")
 
 
@@ -166,7 +165,7 @@ def file_flags(record: FileRecord) -> list[str]:
         ("sip-unprotected", stat_ok and "restricted" not in record["bsd_flags"]),
         ("private-entitled", any(key.startswith(PRIVATE_ENTITLEMENTS) for key in keys)),
         ("weakened-runtime", bool(runtime_weakeners(keys))),
-        ("tcc-entitled", any(key.startswith(TCC_ENTITLEMENT) for key in keys)),
+        ("tcc-entitled", bool(tcc_grant_entitlements(keys))),
         ("xpc-server-candidate", bool(record["xpc"])),
     ]
     return [label for label, applies in checks if applies]

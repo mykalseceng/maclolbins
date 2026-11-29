@@ -37,6 +37,16 @@ from typing import Any, Literal, NamedTuple, TypedDict
 HEREDOC_DELIMITER = "__LOLBINS_EOF__"
 # Where path_helper reads the default PATH from on macOS.
 DEFAULT_PATH_SOURCES = ("/etc/paths", "/etc/paths.d")
+# Stock macOS administration and framework helpers outside the default PATH.
+DEFAULT_EXTRA_PATHS = (
+    "/usr/libexec/PlistBuddy",
+    "/usr/libexec/ApplicationFirewall/socketfilterfw",
+    "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc",
+    "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/"
+    "LaunchServices.framework/Versions/A/Support/lsregister",
+    "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
+    "/System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor",
+)
 SHIM_IDENTIFIER_PREFIX = "com.apple.dt.xcode_select.tool-shim"
 RECORD_FIELDS = {
     "H": 2,
@@ -180,12 +190,18 @@ def parallels_command(vm: str) -> list[str]:
     return ["prlctl", "exec", vm, "--current-user", "/bin/bash", "-s"]
 
 
-def build_script(symbols: Sequence[str], path_sources: Sequence[str] = DEFAULT_PATH_SOURCES) -> str:
+def build_script(
+    symbols: Sequence[str],
+    path_sources: Sequence[str] = DEFAULT_PATH_SOURCES,
+    extra_paths: Sequence[str] | None = None,
+) -> str:
     """Prefix probe.sh with heredoc assignments carrying its inputs."""
     body = resources.files("maclolbins").joinpath("probe.sh").read_text(encoding="utf-8")
     preamble = _heredoc_assignment("LOLBINS_PATH_SOURCES", path_sources) + _heredoc_assignment(
         "LOLBINS_SYMBOLS", symbols
     )
+    if extra_paths is not None:
+        preamble += _heredoc_assignment("LOLBINS_EXTRA_PATHS", extra_paths)
     return preamble + body
 
 
@@ -194,6 +210,7 @@ def run_probe(
     symbols: Sequence[str],
     timeout: float,
     path_sources: Sequence[str] = DEFAULT_PATH_SOURCES,
+    extra_paths: Sequence[str] | None = None,
 ) -> ProbeOutput:
     """Pipe the probe into `command` (which must run bash reading stdin) and parse the result.
 
@@ -204,11 +221,13 @@ def run_probe(
         timeout: Seconds to wait for the probe.
         path_sources: Files on the target listing PATH directories, or directories of such
             files; /etc/paths and /etc/paths.d unless a test points elsewhere.
+        extra_paths: Optional override of off-PATH executable paths to probe; when None,
+            probe.sh probes its built-in stock macOS helpers.
 
     Raises:
         ProbeError: If the command is missing, fails, times out, or its output is malformed.
     """
-    script = build_script(symbols, path_sources)
+    script = build_script(symbols, path_sources, extra_paths)
     try:
         proc = subprocess.run(
             list(command),
@@ -227,7 +246,7 @@ def run_probe(
         ) from exc
     except subprocess.TimeoutExpired as exc:
         raise ProbeError(
-            f"probe did not finish within {timeout:.0f}s; raise the timeout or check the target"
+            f"probe did not finish within {timeout:g}s; raise the timeout or check the target"
         ) from exc
     if proc.returncode != 0:
         detail = proc.stderr.strip()[-2000:] or "(no stderr)"
@@ -383,7 +402,7 @@ def _tcc_source(fields: list[str]) -> TccSource:
     scope, status, detail = fields
     if scope not in ("system", "user") or status not in ("ok", "unreadable", "missing"):
         raise ProbeError(f"probe sent an unknown TCC database record: {fields!r}")
-    return TccSource(scope=scope, status=status, detail=detail)
+    return TccSource(scope=scope, status=status, detail=detail.strip())
 
 
 def _tcc_grant(fields: list[str]) -> TccGrant:

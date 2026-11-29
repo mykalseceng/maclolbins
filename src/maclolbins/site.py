@@ -8,13 +8,25 @@ much capability and privilege evidence each carries.
 
 import json
 import shutil
+from collections.abc import Mapping
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from maclolbins.entitlements import RUNTIME_WEAKENERS, explain
+from maclolbins.entitlements import (
+    RUNTIME_WEAKENERS,
+    explain,
+    runtime_weakeners,
+    tcc_grant_entitlements,
+)
 from maclolbins.probe import FileRecord, TccGrant
-from maclolbins.scan import InventoryItem, NoteRef, ScanResult, TechniqueRef
+from maclolbins.scan import (
+    PRIVATE_ENTITLEMENTS,
+    InventoryItem,
+    NoteRef,
+    ScanResult,
+    TechniqueRef,
+)
 from maclolbins.tcc import SERVICE_LABELS
 
 # Flags that say a binary runs with, or can reach, more than its caller could. Each counts
@@ -66,7 +78,7 @@ def render_site(scan: ScanResult, out_dir: Path) -> Path:
 
 def site_data(scan: ScanResult) -> dict[str, Any]:
     """Return everything the page needs, as the `window.LOLBINS` object."""
-    inventory = [item for item in scan["inventory"] if in_report(item)]
+    inventory = [item for item in scan["inventory"] if in_report(item, facts=scan["facts"])]
     notes = {note["name"]: note for note in scan["notes"]}
     capabilities = {cap["id"]: cap for cap in scan["capabilities"]}
     return {
@@ -85,23 +97,52 @@ def site_data(scan: ScanResult) -> dict[str, Any]:
     }
 
 
-def in_report(item: InventoryItem) -> bool:
+def dev_tools_installed(facts: Mapping[str, str] | None) -> bool:
+    """Whether Xcode or Command Line Tools are configured on the scanned host."""
+    developer_dir = (facts or {}).get("developer_dir", "").strip()
+    return bool(developer_dir and developer_dir != "none")
+
+
+def in_report(item: InventoryItem, *, facts: Mapping[str, str] | None = None) -> bool:
     """Whether an inventoried file belongs in the report.
 
     It must be part of the stock Apple install, shown by a platform signature or by SIP's
-    restricted flag (which keeps Apple's unsigned system scripts), and not an inactive
-    xcode-select shim. Evidence does not decide inclusion: a binary whose abuse is its normal
-    job (id, base64) shows nothing distinctive, so it is listed with a score of 0.
+    restricted flag (which keeps Apple's unsigned system scripts). Developer-tools shims
+    (xcode-select stubs) are excluded when no Xcode or Command Line Tools installation is
+    configured (developer_dir == "none"); active shims stay in the report. Evidence does not
+    decide inclusion: a binary whose abuse is its normal job (id, base64) shows nothing
+    distinctive, so it is listed with a score of 0.
     """
     record = item["file"]
     apple = record["signing"]["platform_binary"] or "restricted" in record["bsd_flags"]
-    return bool(apple and not record["is_dev_shim"])
+    if not apple:
+        return False
+    return not (record["is_dev_shim"] and not dev_tools_installed(facts))
+
+
+def _counted_signals(item: InventoryItem) -> set[str]:
+    """Return the privilege signals that contribute to a binary's evidence score.
+
+    Private entitlements already counted under `tcc-entitled` or `weakened-runtime` do not also
+    award `private-entitled` unless the binary holds at least one other private entitlement.
+    """
+    signals = set(PRIVILEGE_SIGNALS) & set(item["flags"])
+    if "private-entitled" in signals and (signals & {"tcc-entitled", "weakened-runtime"}):
+        entitlements = item["file"]["entitlements"]
+        counted_keys = set(runtime_weakeners(entitlements)) | set(
+            tcc_grant_entitlements(entitlements)
+        )
+        has_other_private = any(
+            key.startswith(PRIVATE_ENTITLEMENTS) and key not in counted_keys for key in entitlements
+        )
+        if not has_other_private:
+            signals.discard("private-entitled")
+    return signals
 
 
 def evidence_score(item: InventoryItem) -> int:
-    """Return one point per capability plus SIGNAL_WEIGHT per privilege signal."""
-    signals = set(PRIVILEGE_SIGNALS) & set(item["flags"])
-    return len(item["capabilities"]) + SIGNAL_WEIGHT * len(signals)
+    """Return one point per capability plus SIGNAL_WEIGHT per distinct privilege signal."""
+    return len(item["capabilities"]) + SIGNAL_WEIGHT * len(_counted_signals(item))
 
 
 def _visible_tcc(scan: ScanResult, inventory: list[InventoryItem]) -> dict[str, Any]:

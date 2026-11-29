@@ -1,18 +1,29 @@
 #!/bin/bash
 # Guest-side collector, run as /bin/bash -s on the target. Read-only: it never writes outside
 # its own temp directory. It inventories the top-level executables of the target's default PATH,
-# built the way path_helper builds it. Inputs are newline-separated variables set by the host
-# preamble:
+# built the way path_helper builds it, plus stock macOS helpers outside default PATH. Inputs are
+# newline-separated variables set by the host preamble:
 #   LOLBINS_PATH_SOURCES  files listing PATH directories, or directories of such files read in
 #                         name order (normally /etc/paths and /etc/paths.d)
 #   LOLBINS_SYMBOLS       imported symbol names the capability rules look for
+#   LOLBINS_EXTRA_PATHS   optional override of extra off-PATH executable paths to probe
 # Output is one tab-separated record per line; maclolbins/probe.py documents and parses it.
 set -euo pipefail
 
 : "${LOLBINS_PATH_SOURCES?set LOLBINS_PATH_SOURCES to newline-separated files or directories}"
 : "${LOLBINS_SYMBOLS?set LOLBINS_SYMBOLS to newline-separated symbol names}"
 
-oneline() { tr '\t\n' '  '; }
+# Stock macOS administration and framework helpers outside the default PATH.
+DEFAULT_EXTRA_PATHS=(
+	"/usr/libexec/PlistBuddy"
+	"/usr/libexec/ApplicationFirewall/socketfilterfw"
+	"/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+	"/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
+	"/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart"
+	"/System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor"
+)
+
+oneline() { tr '\t\n' '  ' | LC_ALL=C sed 's/[[:space:]]*$//'; }
 b64() { base64 | tr -d '\n'; }
 emit_fact() { printf 'H\t%s\t%s\n' "$1" "$(printf '%s' "$2" | oneline)"; }
 
@@ -46,11 +57,21 @@ list_path_dirs() {
 }
 
 list_candidates() {
-	local dir
+	local dir extra
 	while IFS= read -r dir; do
 		[ -d "$dir" ] || continue
 		find "$dir" -maxdepth 1 \( -type f -o -type l \) -perm +111 -print 2>/dev/null || true
 	done <"$WORK/path_dirs"
+	if [ "${LOLBINS_EXTRA_PATHS+set}" = "set" ]; then
+		while IFS= read -r extra; do
+			[ -n "$extra" ] || continue
+			if [ -x "$extra" ] && [ ! -d "$extra" ]; then printf '%s\n' "$extra"; fi
+		done <<<"$LOLBINS_EXTRA_PATHS"
+	else
+		for extra in "${DEFAULT_EXTRA_PATHS[@]}"; do
+			if [ -x "$extra" ] && [ ! -d "$extra" ]; then printf '%s\n' "$extra"; fi
+		done
+	fi
 }
 
 # Capability evidence for a compiled binary: the symbol names the catalog asks about and the
@@ -66,6 +87,7 @@ emit_evidence() {
 }
 
 emit_stats() {
+	[ -s "$1" ] || return 0
 	tr '\n' '\0' <"$1" | xargs -0 stat -L -f 'P%t%Sp%t%Su%t%Sg%t%z%t%Sf%t%N' 2>/dev/null || true
 }
 
@@ -98,13 +120,72 @@ collect_tcc() {
 }
 
 emit_hashes() {
+	[ -s "$1" ] || return 0
 	tr '\n' '\0' <"$1" | xargs -0 shasum -a 256 2>/dev/null |
-		awk '{ hash = $1; sub(/^[0-9a-f]+  /, ""); printf "S\t%s\t%s\n", hash, $0 }' || true
+		awk '{ hash = $1; sub(/^[0-9a-f]+ [ *]/, ""); printf "S\t%s\t%s\n", hash, $0 }' || true
 }
 
+# Collect man-page summaries by reading prebuilt whatis files or running makewhatis once per
+# manpath directory into $WORK, then filtering for the inventoried binary names. Avoids whatis(1)
+# invoking makewhatis once per argument on macOS versions without /usr/share/man/whatis.
 emit_summaries() {
-	sed 's|.*/||' "$1" | sort -u | tr '\n' '\0' | { xargs -0 whatis 2>/dev/null || true; } |
-		awk '/ - / { gsub(/\t/, " "); print "W\t" $0 }'
+	local paths_file=$1 manpath locales dir loc used_index=0
+	[ -s "$paths_file" ] || return 0
+	{
+		echo __lolbins_none__
+		sed 's|.*/||' "$paths_file" | awk '!/ /' | sort -u
+	} >"$WORK/whatis.names"
+	manpath=$(manpath -q 2>/dev/null || true)
+	[ -n "$manpath" ] || manpath=/usr/share/man
+	locales=$(manpath -L -q 2>/dev/null || true)
+	: >"$WORK/whatis.index"
+	while IFS= read -r dir; do
+		[ -n "$dir" ] && [ -d "$dir" ] || continue
+		if [ -f "$dir/whatis" ] && [ -r "$dir/whatis" ]; then
+			cat "$dir/whatis" 2>/dev/null >>"$WORK/whatis.index" || true
+			used_index=1
+		elif [ -x /usr/libexec/makewhatis.local ]; then
+			/usr/libexec/makewhatis.local "-o /dev/fd/1" "$dir" 2>/dev/null >>"$WORK/whatis.index" || true
+			used_index=1
+		elif [ -x /usr/libexec/makewhatis ]; then
+			/usr/libexec/makewhatis -o /dev/fd/1 "$dir" 2>/dev/null >>"$WORK/whatis.index" || true
+			used_index=1
+		fi
+		if [ -n "$locales" ]; then
+			while IFS= read -r loc; do
+				[ -n "$loc" ] || continue
+				if [ -f "$dir/$loc/whatis" ] && [ -r "$dir/$loc/whatis" ]; then
+					cat "$dir/$loc/whatis" 2>/dev/null >>"$WORK/whatis.index" || true
+					used_index=1
+				fi
+			done <<<"$(printf '%s\n' "$locales" | tr ':' '\n')"
+		fi
+	done <<<"$(printf '%s\n' "$manpath" | tr ':' '\n')"
+	if [ "$used_index" = 0 ]; then
+		sed 's|.*/||' "$paths_file" | awk '!/ /' | sort -u | tr '\n' '\0' | { xargs -0 whatis 2>/dev/null || true; } |
+			awk '/ - / { gsub(/\t/, " "); print "W\t" $0 }'
+		return 0
+	fi
+	LC_ALL=C awk '
+		NR == FNR { want[$0] = 1; next }
+		{
+			gsub(/\t/, " ")
+			pos = index($0, " - ")
+			if (!pos) next
+			n = split(substr($0, 1, pos - 1), parts, ",")
+			for (i = 1; i <= n; i++) {
+				entry = parts[i]
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "", entry)
+				if (entry ~ /^[^[:space:](]+\([^)]*\)$/) {
+					sub(/\([^)]*\)$/, "", entry)
+					if (entry in want) {
+						if (!seen[$0]++) print "W\t" $0
+						next
+					}
+				}
+			}
+		}
+	' "$WORK/whatis.names" "$WORK/whatis.index"
 }
 
 # Emit launchd Mach-service registrations only for executables already in the inventory. This is
@@ -154,7 +235,7 @@ probe_file() {
 
 main() {
 	WORK=$(mktemp -d)
-	trap 'rm -f "$WORK/paths" "$WORK/path_dirs" "$WORK/symbols" "$WORK/codesign.err" "$WORK/whatis" "$WORK/tcc.err"; rmdir "$WORK"' EXIT
+	trap 'rm -f "$WORK/paths" "$WORK/path_dirs" "$WORK/symbols" "$WORK/codesign.err" "$WORK/whatis" "$WORK/whatis.names" "$WORK/whatis.index" "$WORK/tcc.err"; rmdir "$WORK"' EXIT
 	# A sentinel keeps the symbols file non-empty, so awk's NR == FNR test always means "first file".
 	{
 		echo __lolbins_none__
