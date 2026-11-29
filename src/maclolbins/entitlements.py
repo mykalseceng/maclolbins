@@ -89,9 +89,21 @@ def runtime_weakener(key: str) -> str | None:
     return RUNTIME_WEAKENERS.get(key.lower())
 
 
+# Keys whose value lists TCC services granted without a consent prompt. Other
+# com.apple.private.tcc.* keys (allow-prompting, manager.*) do not grant access to services.
+TCC_GRANT_KEYS = frozenset(
+    {"com.apple.private.tcc.allow", "com.apple.private.tcc.allow.overridable"}
+)
+
+
 def runtime_weakeners(entitlements: dict[str, Any]) -> list[str]:
     """Return the protection-weakening entitlements a binary holds with the value true."""
     return [key for key in RUNTIME_WEAKENERS if entitlements.get(key) is True]
+
+
+def tcc_grant_entitlements(entitlements: dict[str, Any]) -> list[str]:
+    """Return TCC-granting entitlements held with a non-empty or truthy value."""
+    return sorted(key for key in TCC_GRANT_KEYS if entitlements.get(key))
 
 
 @dataclass(frozen=True)

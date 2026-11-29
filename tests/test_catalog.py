@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from maclolbins.catalog import CatalogError, library_names, load_catalog
+from maclolbins.probe import DEFAULT_EXTRA_PATHS
 
 TECHNIQUES = """
 [meta]
@@ -186,11 +187,93 @@ def test_packaged_notes_all_have_examples():
     assert all(note.examples for note in load_catalog().notes)
 
 
-def test_packaged_notes_only_cover_default_path_directories():
+def test_packaged_notes_only_cover_default_path_or_stock_helpers():
     path_dirs = {"/bin", "/sbin", "/usr/bin", "/usr/sbin", "/System/Cryptexes/App/usr/bin"}
+    extra_paths = set(DEFAULT_EXTRA_PATHS)
     for note in load_catalog().notes:
         for path in note.paths:
-            assert path.rsplit("/", 1)[0] in path_dirs, path
+            assert path.rsplit("/", 1)[0] in path_dirs or path in extra_paths, path
+
+
+@pytest.mark.parametrize(
+    ("cap_id", "symbols", "libraries", "expected"),
+    [
+        (
+            "manages-accounts",
+            ["_OBJC_CLASS_$_ODNode", "_OBJC_CLASS_$_ODQuery", "_OBJC_CLASS_$_ODSession"],
+            [],
+            ["_OBJC_CLASS_$_ODNode", "_OBJC_CLASS_$_ODQuery", "_OBJC_CLASS_$_ODSession"],
+        ),
+        (
+            "manages-accounts",
+            ["_ODNodeCreateWithNodeType"],
+            [
+                "/System/Library/PrivateFrameworks/OpenDirectoryConfig.framework/Versions/A/OpenDirectoryConfig"
+            ],
+            [
+                "/System/Library/PrivateFrameworks/OpenDirectoryConfig.framework/Versions/A/OpenDirectoryConfig",
+                "_ODNodeCreateWithNodeType",
+            ],
+        ),
+        (
+            "connects-network",
+            ["_sendto", "_recvfrom"],
+            [],
+            ["_recvfrom", "_sendto"],
+        ),
+        (
+            "connects-network",
+            ["_netsnmp_transport_open_client", "_snmp_send"],
+            ["/usr/lib/libnetsnmp.25.dylib"],
+            ["/usr/lib/libnetsnmp.25.dylib", "_netsnmp_transport_open_client", "_snmp_send"],
+        ),
+        (
+            "listens-network",
+            ["_netsnmp_transport_open_server"],
+            [],
+            ["_netsnmp_transport_open_server"],
+        ),
+        (
+            "lists-processes",
+            ["_sysmon_request_execute"],
+            ["/usr/lib/libsysmon.dylib"],
+            ["/usr/lib/libsysmon.dylib", "_sysmon_request_execute"],
+        ),
+        (
+            "discovers-bonjour",
+            ["_DNSServiceBrowse", "_DNSServiceResolve", "_DNSServiceQueryRecord"],
+            [],
+            ["_DNSServiceBrowse", "_DNSServiceQueryRecord", "_DNSServiceResolve"],
+        ),
+        (
+            "modifies-file-flags",
+            ["_chflags", "_lchflags"],
+            [],
+            ["_chflags", "_lchflags"],
+        ),
+        (
+            "queries-iokit-registry",
+            ["_IORegistryGetRootEntry"],
+            [],
+            ["_IORegistryGetRootEntry"],
+        ),
+        (
+            "reads-login-history",
+            ["_getutxent_wtmp"],
+            [],
+            ["_getutxent_wtmp"],
+        ),
+        (
+            "edits-plists",
+            ["_OBJC_CLASS_$_NSPropertyListSerialization"],
+            [],
+            ["_OBJC_CLASS_$_NSPropertyListSerialization"],
+        ),
+    ],
+)
+def test_packaged_capability_rules_match_macos_api_evidence(cap_id, symbols, libraries, expected):
+    caps = {cap.id: cap for cap in load_catalog().capabilities}
+    assert caps[cap_id].evidence(symbols, libraries) == expected
 
 
 def test_vm_validated_examples_avoid_macos_command_parser_traps():

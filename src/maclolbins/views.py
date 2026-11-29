@@ -7,18 +7,11 @@ the report always agree on which binaries are shown and what is said about each 
 from pathlib import PurePosixPath
 from typing import Any, TypedDict
 
-from maclolbins.entitlements import explain, runtime_weakener
+from maclolbins.entitlements import TCC_GRANT_KEYS, explain, runtime_weakener
 from maclolbins.probe import Signing, TccGrant, XpcRegistration
 from maclolbins.scan import ExampleRef, ScanResult
 from maclolbins.site import site_data
 from maclolbins.tcc import service_label
-
-# Keys whose value lists TCC services granted without a consent prompt. Other
-# com.apple.private.tcc.* keys (allow-prompting, manager.*) also list services but are not
-# known to grant access to them, so they get no tcc_services.
-TCC_GRANT_KEYS = frozenset(
-    {"com.apple.private.tcc.allow", "com.apple.private.tcc.allow.overridable"}
-)
 
 
 class NotInReport(ValueError):

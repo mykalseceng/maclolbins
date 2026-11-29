@@ -7,6 +7,7 @@ from conftest import ENTITLEMENTS_PLIST, SHIM_CODESIGN, b64, f_record, probe_tex
 
 from maclolbins.catalog import load_catalog
 from maclolbins.probe import (
+    DEFAULT_EXTRA_PATHS,
     DEFAULT_PATH_SOURCES,
     HEREDOC_DELIMITER,
     ProbeError,
@@ -220,7 +221,13 @@ def test_build_script_carries_path_sources_and_symbols():
     script = build_script(["_curl_easy_perform"], ["/etc/paths", "/etc/paths.d"])
     assert "LOLBINS_PATH_SOURCES=$(cat <<'__LOLBINS_EOF__'\n/etc/paths\n/etc/paths.d\n" in script
     assert "LOLBINS_SYMBOLS=$(cat <<'__LOLBINS_EOF__'\n_curl_easy_perform\n" in script
+    assert "LOLBINS_EXTRA_PATHS=" not in script
+    for helper in DEFAULT_EXTRA_PATHS:
+        assert helper in script
     assert DEFAULT_PATH_SOURCES == ("/etc/paths", "/etc/paths.d")
+
+    override = build_script(["_curl_easy_perform"], ["/etc/paths"], extra_paths=["/opt/my tool"])
+    assert "LOLBINS_EXTRA_PATHS=$(cat <<'__LOLBINS_EOF__'\n/opt/my tool\n" in override
 
 
 def test_build_script_rejects_values_that_would_break_the_heredoc():
@@ -228,6 +235,26 @@ def test_build_script_rejects_values_that_would_break_the_heredoc():
         build_script(["_a\nb"])
     with pytest.raises(ProbeError, match="cannot be passed"):
         build_script(["_x"], [HEREDOC_DELIMITER])
+    with pytest.raises(ProbeError, match="cannot be passed"):
+        build_script(["_x"], extra_paths=[HEREDOC_DELIMITER])
+
+
+def test_parse_output_preserves_spaces_in_paths():
+    path = "/System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor"
+    tokens = b64("_OBJC_CLASS_$_NSPropertyListSerialization\n")
+    output = parse_output(
+        probe_text(
+            f"P\t-rwxr-xr-x\troot\twheel\t4096\trestricted\t{path}",
+            f"S\t{'a' * 64}\t{path}",
+            f_record(path),
+            f"C\t{path}\t{tokens}",
+        )
+    )
+    record = output["files"][path]
+    assert record["perms"] == "-rwxr-xr-x"
+    assert record["sha256"] == "a" * 64
+    assert record["bsd_flags"] == ["restricted"]
+    assert record["symbols"] == ["_OBJC_CLASS_$_NSPropertyListSerialization"]
 
 
 def test_run_probe_reports_missing_command():
@@ -280,6 +307,7 @@ def test_probe_script_end_to_end_on_this_mac(tmp_path: Path):
         [],
         timeout=60,
         path_sources=path_sources(tmp_path, scan_dir, later_dir, space_dir),
+        extra_paths=(),
     )
 
     # paths.d files are read in name order, so 89-extra (space_dir) comes before 90-extra.
@@ -317,6 +345,7 @@ def test_probe_script_reads_real_entitlements_and_evidence(tmp_path: Path):
         ["_curl_easy_perform", "_TCCAccessReset", "_no_such_symbol"],
         timeout=60,
         path_sources=path_sources(tmp_path, bin_dir),
+        extra_paths=(),
     )
     tccutil = output["files"][str(bin_dir / "tccutil")]
     assert tccutil["signing"]["platform_binary"] is True
@@ -337,6 +366,7 @@ def test_packaged_catalog_matches_open_by_its_real_import(tmp_path: Path):
         catalog.all_symbols(),
         timeout=60,
         path_sources=path_sources(tmp_path, bin_dir),
+        extra_paths=(),
     )
     record = output["files"][str(bin_dir / "open")]
     (opens_apps,) = (cap for cap in catalog.capabilities if cap.id == "opens-apps")
@@ -353,11 +383,59 @@ def test_packaged_catalog_matches_diskutil_by_its_erase_classes(tmp_path: Path):
         catalog.all_symbols(),
         timeout=60,
         path_sources=path_sources(tmp_path, bin_dir),
+        extra_paths=(),
     )
     record = output["files"][str(bin_dir / "diskutil")]
     (erases_disks,) = (cap for cap in catalog.capabilities if cap.id == "erases-disks")
     evidence = erases_disks.evidence(record["symbols"], record["library_paths"])
     assert {"_OBJC_CLASS_$_DMEraseDisk", "_OBJC_CLASS_$_SKAPFSSnapshotDisk"} <= set(evidence)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="probe.sh relies on macOS tools")
+def test_probe_script_probes_off_path_helpers_with_spaces(tmp_path: Path):
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    helper_dir = tmp_path / "Script Editor.app" / "Contents" / "MacOS"
+    helper_dir.mkdir(parents=True)
+    spaced_helper = helper_dir / "Script Editor"
+    spaced_helper.write_text("#!/bin/sh\necho ok\n")
+    spaced_helper.chmod(0o755)
+    missing_helper = tmp_path / "does not exist"
+
+    output = run_probe(
+        LOCAL_BASH,
+        [],
+        timeout=60,
+        path_sources=path_sources(tmp_path, empty_dir),
+        extra_paths=[str(spaced_helper), str(missing_helper)],
+    )
+    assert set(output["files"]) == {str(spaced_helper)}
+    record = output["files"][str(spaced_helper)]
+    assert record["is_script"] is True
+    assert record["perms"] == "-rwxr-xr-x"
+    assert record["sha256"] is not None
+    assert len(record["sha256"]) == 64
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="probe.sh relies on macOS tools")
+def test_probe_script_collects_stock_off_path_helpers(tmp_path: Path):
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    catalog = load_catalog()
+    output = run_probe(
+        LOCAL_BASH,
+        catalog.all_symbols(),
+        timeout=60,
+        path_sources=path_sources(tmp_path, empty_dir),
+    )
+    expected = {p for p in DEFAULT_EXTRA_PATHS if Path(p).is_file() and os.access(p, os.X_OK)}
+    assert expected <= set(output["files"])
+    script_editor = "/System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor"
+    if script_editor in expected:
+        rec = output["files"][script_editor]
+        assert rec["signing"]["platform_binary"] is True
+        assert rec["sha256"] is not None
+        assert "_OBJC_CLASS_$_NSPropertyListSerialization" in rec["symbols"]
 
 
 def test_parse_whatis_prefers_most_specific_page():
@@ -392,7 +470,9 @@ def test_parse_output_attaches_summary_by_basename():
 @pytest.mark.skipif(sys.platform != "darwin", reason="probe.sh relies on macOS tools")
 def test_probe_script_collects_man_page_summaries(tmp_path: Path):
     bin_dir = linked_system_tools(tmp_path, "/usr/bin/tccutil", "/usr/bin/log")
-    output = run_probe(LOCAL_BASH, [], timeout=120, path_sources=path_sources(tmp_path, bin_dir))
+    output = run_probe(
+        LOCAL_BASH, [], timeout=120, path_sources=path_sources(tmp_path, bin_dir), extra_paths=()
+    )
     summary = output["files"][str(bin_dir / "tccutil")]["summary"]
     assert summary is not None
     assert "privacy" in summary.lower()

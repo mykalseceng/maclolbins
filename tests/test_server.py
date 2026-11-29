@@ -3,7 +3,7 @@ from typing import Any
 
 import anyio
 import pytest
-from conftest import ENTITLEMENTS_PLIST, b64, c_record, f_record, probe_text
+from conftest import ENTITLEMENTS_PLIST, SHIM_CODESIGN, b64, c_record, f_record, probe_text
 from mcp import Client
 from parity import mismatches, report_data
 
@@ -85,6 +85,52 @@ SCAN_ID = "macOS-20261026T170000Z"
 def test_answers_match_the_rendered_report(server, reports: Path):
     assert anyio.run(mismatches, server, SCAN_ID, reports / SCAN_ID) == []
     assert len(report_data(reports / SCAN_ID)["inventory"]) == 6
+
+
+def test_parity_with_active_shims_spaced_paths_and_tcc_scoring(tmp_path: Path):
+    script_editor = "/System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor"
+    tcc_manager_plist = (
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>com.apple.private.tcc.manager.check-by-audit-token</key><true/>"
+        "</dict></plist>"
+    )
+    private_weakener_plist = (
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>com.apple.private.security.clear-library-validation</key><true/>"
+        "</dict></plist>"
+    )
+    probe = parse_output(
+        probe_text(
+            f_record(script_editor, ents=ENTITLEMENTS_PLIST),
+            c_record(script_editor, "_OBJC_CLASS_$_NSPropertyListSerialization"),
+            f_record("/usr/bin/swift", codesign=SHIM_CODESIGN),
+            f_record("/usr/sbin/coreaudiod", ents=tcc_manager_plist),
+            f_record("/usr/bin/helper", ents=private_weakener_plist),
+            f"P\t{SIP}\t{script_editor}",
+            facts={
+                "collected_at": "2026-11-28T17:00:00Z",
+                "developer_dir": "/Library/Developer/CommandLineTools",
+                "path_dirs": "/usr/bin:/usr/sbin",
+            },
+        )
+    )
+    catalog = load_catalog()
+    scan = build_scan(catalog, probe, "macOS")
+    out_dir = write_report(scan, tmp_path)
+    server = build_server(tmp_path, catalog)
+
+    assert anyio.run(mismatches, server, out_dir.name, out_dir) == []
+    rows = {
+        row["path"]: row
+        for row in call(server, "list_lolbins", {"scan_id": out_dir.name}).structured_content[
+            "result"
+        ]
+    }
+    assert "/usr/bin/swift" in rows
+    assert script_editor in rows
+    assert "tcc-entitled" not in rows["/usr/sbin/coreaudiod"]["flags"]
+    assert rows["/usr/sbin/coreaudiod"]["score"] == 2
+    assert rows["/usr/bin/helper"]["score"] == 2
 
 
 def test_speaks_protocol_2026_07_28(server):

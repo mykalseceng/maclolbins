@@ -76,7 +76,7 @@ def _scan(args: argparse.Namespace) -> int:
 
     out_dir = write_report(scan, args.out)
 
-    in_report_count = sum(1 for item in scan["inventory"] if in_report(item))
+    in_report_count = sum(1 for item in scan["inventory"] if in_report(item, facts=scan["facts"]))
     print(
         f"{in_report_count} Apple binaries in the report out of {len(scan['inventory'])} "
         f"executables on PATH ({', '.join(scan['scan_dirs'])})",

@@ -168,13 +168,78 @@ def test_file_without_note_derives_privilege_from_permissions(site_dir: Path):
 
 def test_evidence_score_counts_capabilities_once_and_signals_twice(scan):
     items = {i["file"]["path"]: i for i in scan["inventory"]}
-    # osascript: 1 capability; private-entitled, tcc-entitled, tcc-granted, weakened-runtime
-    # and xpc-server-candidate signals.
-    assert evidence_score(items["/usr/bin/osascript"]) == 1 + 2 * 5
+    # osascript: 1 capability; tcc-entitled (not double-counted as private-entitled since no
+    # other private key is held), tcc-granted, weakened-runtime and xpc-server-candidate.
+    assert evidence_score(items["/usr/bin/osascript"]) == 1 + 2 * 4
     assert evidence_score(items["/usr/bin/curl"]) == 1
     assert evidence_score(items["/usr/bin/plain"]) == 0
     assert in_report(items["/usr/bin/plain"])
     assert not in_report(items["/usr/bin/swift"])
+
+
+def test_active_dev_shims_stay_in_report_when_developer_tools_are_installed(scan):
+    items = {i["file"]["path"]: i for i in scan["inventory"]}
+    clt_facts = {"developer_dir": "/Library/Developer/CommandLineTools"}
+    none_facts = {"developer_dir": "none"}
+    assert not in_report(items["/usr/bin/swift"], facts=none_facts)
+    assert in_report(items["/usr/bin/swift"], facts=clt_facts)
+
+    scan["facts"] = {**scan["facts"], **clt_facts}
+    paths = {f["path"] for f in site_data(scan)["inventory"]}
+    assert "/usr/bin/swift" in paths
+
+
+def test_evidence_score_avoids_double_counting_single_private_entitlement(tmp_path: Path):
+    catalog_path = tmp_path / "catalog.toml"
+    catalog_path.write_text(CATALOG)
+    catalog = load_catalog(catalog_path)
+
+    def make_plist(body: str) -> str:
+        return f'<?xml version="1.0"?><plist version="1.0"><dict>{body}</dict></plist>'
+
+    probe = parse_output(
+        probe_text(
+            f_record(
+                "/usr/bin/tcc-only",
+                ents=make_plist(
+                    "<key>com.apple.private.tcc.allow</key><array><string>kTCCServiceAll</string></array>"
+                ),
+            ),
+            f_record(
+                "/usr/bin/tcc-and-other-priv",
+                ents=make_plist(
+                    "<key>com.apple.private.tcc.allow</key><array><string>kTCCServiceAll</string></array>"
+                    "<key>com.apple.private.alf</key><true/>"
+                ),
+            ),
+            f_record(
+                "/usr/bin/private-weakener-only",
+                ents=make_plist(
+                    "<key>com.apple.private.security.clear-library-validation</key><true/>"
+                ),
+            ),
+            f_record(
+                "/usr/bin/private-weakener-and-rootless",
+                ents=make_plist(
+                    "<key>com.apple.private.security.clear-library-validation</key><true/>"
+                    "<key>com.apple.rootless.install</key><true/>"
+                ),
+            ),
+            f_record(
+                "/usr/sbin/coreaudiod",
+                ents=make_plist(
+                    "<key>com.apple.private.tcc.manager.check-by-audit-token</key><true/>"
+                ),
+            ),
+        )
+    )
+    items = {i["file"]["path"]: i for i in build_scan(catalog, probe, target="vm")["inventory"]}
+    assert evidence_score(items["/usr/bin/tcc-only"]) == 2
+    assert evidence_score(items["/usr/bin/tcc-and-other-priv"]) == 4
+    assert evidence_score(items["/usr/bin/private-weakener-only"]) == 2
+    assert evidence_score(items["/usr/bin/private-weakener-and-rootless"]) == 4
+    assert "tcc-entitled" not in items["/usr/sbin/coreaudiod"]["flags"]
+    assert evidence_score(items["/usr/sbin/coreaudiod"]) == 2
 
 
 def test_data_lists_scope_rules_and_notes(site_dir: Path):
@@ -210,6 +275,14 @@ def test_page_contains_xpc_candidate_panel(site_dir: Path):
     assert "XPC server candidate" in page
     assert "Known functionality" not in page
     assert "No Mach lookup or XPC connection was attempted" in page
+
+
+def test_page_splits_cli_tools_and_daemons(site_dir: Path):
+    page = (site_dir / "index.html").read_text()
+    assert "CLI tools with evidence" in page
+    assert "Daemons & XPC targets" in page
+    assert "Invocable CLI tools (LOLBins)" in page
+    assert "Launchd daemons &amp; XPC targets (LPE research)" in page
 
 
 def test_render_replaces_pages_left_by_an_earlier_report(scan, tmp_path: Path):
