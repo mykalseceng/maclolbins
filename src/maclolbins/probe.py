@@ -227,7 +227,7 @@ def run_probe(
         ) from exc
     except subprocess.TimeoutExpired as exc:
         raise ProbeError(
-            f"probe did not finish within {timeout:.0f}s; raise the timeout or check the target"
+            f"probe did not finish within {timeout:g}s; raise the timeout or check the target"
         ) from exc
     if proc.returncode != 0:
         detail = proc.stderr.strip()[-2000:] or "(no stderr)"
@@ -383,7 +383,7 @@ def _tcc_source(fields: list[str]) -> TccSource:
     scope, status, detail = fields
     if scope not in ("system", "user") or status not in ("ok", "unreadable", "missing"):
         raise ProbeError(f"probe sent an unknown TCC database record: {fields!r}")
-    return TccSource(scope=scope, status=status, detail=detail)
+    return TccSource(scope=scope, status=status, detail=detail.strip())
 
 
 def _tcc_grant(fields: list[str]) -> TccGrant:

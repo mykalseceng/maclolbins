@@ -7,7 +7,7 @@ the report always agree on which binaries are shown and what is said about each 
 from pathlib import PurePosixPath
 from typing import Any, TypedDict
 
-from maclolbins.entitlements import RUNTIME_WEAKENERS, explain
+from maclolbins.entitlements import explain, runtime_weakener
 from maclolbins.probe import Signing, TccGrant, XpcRegistration
 from maclolbins.scan import ExampleRef, ScanResult
 from maclolbins.site import site_data
@@ -255,7 +255,7 @@ def explain_entitlement(key: str) -> EntitlementExplanation:
         namespace=info.namespace,
         documented=info.documented,
         apple_docs_url=info.url or None,
-        weakens_runtime=RUNTIME_WEAKENERS.get(key),
+        weakens_runtime=runtime_weakener(key),
     )
 
 

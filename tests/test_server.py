@@ -297,6 +297,14 @@ def test_explain_entitlement_links_apple_docs(server):
     ).structured_content
     assert documented["documented"] is True
     assert documented["apple_docs_url"].startswith("https://developer.apple.com/documentation/")
+    mixed = call(
+        server, "explain_entitlement", {"key": "Com.Apple.Security.CS.Disable-Library-Validation"}
+    ).structured_content
+    assert mixed["documented"] is True
+    assert mixed["namespace"] == documented["namespace"] == "Hardened runtime"
+    assert mixed["apple_docs_url"] == documented["apple_docs_url"]
+    assert mixed["weakens_runtime"] == documented["weakens_runtime"]
+    assert mixed["weakens_runtime"] is not None
     undocumented = call(
         server, "explain_entitlement", {"key": "com.apple.private.tcc.allow"}
     ).structured_content

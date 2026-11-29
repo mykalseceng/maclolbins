@@ -105,7 +105,7 @@ def test_parse_output_reads_tcc_sources_and_grants():
             "P\t-rwxr-xr-x\troot\twheel\t10\t-\t/opt/tool",
             "D\tsystem\tok\t/Library/Application Support/com.apple.TCC/TCC.db",
             "T\tsystem\tkTCCServiceSystemPolicyAllFiles\t/opt/tool\t1\t2\tUNUSED",
-            "D\tuser\tunreadable\tError: authorization denied",
+            "D\tuser\tunreadable\tError: authorization denied ",
             "T\tuser\tkTCCServiceAppleEvents\tcom.apple.Terminal\t0\t0\tcom.apple.finder",
             "T\tuser\tkTCCServiceCamera\tcom.example.app\t0\t5\t",
             "T\tuser\tkTCCServiceMicrophone\tcom.example.app\t0\t1\t",
@@ -241,7 +241,7 @@ def test_run_probe_reports_failure_with_stderr():
 
 
 def test_run_probe_reports_timeout():
-    with pytest.raises(ProbeError, match="did not finish"):
+    with pytest.raises(ProbeError, match=r"did not finish within 0\.2s"):
         run_probe(["/bin/sh", "-c", "exec /bin/sleep 5"], [], timeout=0.2)
 
 
@@ -295,6 +295,7 @@ def test_probe_script_end_to_end_on_this_mac(tmp_path: Path):
     assert hello["bsd_flags"] == []
     assert hello["symbols"] == []  # scripts get no evidence record
     assert {source["scope"] for source in output["tcc"]["sources"]} == {"system", "user"}
+    assert all(source["detail"] == source["detail"].strip() for source in output["tcc"]["sources"])
     assert output["facts"]["user"]
     assert "collected_at" in output["facts"]
 
@@ -390,8 +391,12 @@ def test_parse_output_attaches_summary_by_basename():
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="probe.sh relies on macOS tools")
 def test_probe_script_collects_man_page_summaries(tmp_path: Path):
-    bin_dir = linked_system_tools(tmp_path, "/usr/bin/tccutil")
+    bin_dir = linked_system_tools(tmp_path, "/usr/bin/tccutil", "/usr/bin/log")
     output = run_probe(LOCAL_BASH, [], timeout=120, path_sources=path_sources(tmp_path, bin_dir))
     summary = output["files"][str(bin_dir / "tccutil")]["summary"]
     assert summary is not None
     assert "privacy" in summary.lower()
+    log_summary = output["files"][str(bin_dir / "log")]["summary"]
+    assert log_summary is not None
+    assert "log" in log_summary.lower()
+    assert "built-in" not in log_summary.lower()

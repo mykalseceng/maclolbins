@@ -84,6 +84,11 @@ RUNTIME_WEAKENERS: dict[str, str] = {
 }
 
 
+def runtime_weakener(key: str) -> str | None:
+    """Return why an entitlement weakens runtime protections, or None if it does not."""
+    return RUNTIME_WEAKENERS.get(key.lower())
+
+
 def runtime_weakeners(entitlements: dict[str, Any]) -> list[str]:
     """Return the protection-weakening entitlements a binary holds with the value true."""
     return [key for key in RUNTIME_WEAKENERS if entitlements.get(key) is True]
@@ -143,7 +148,8 @@ def explain(key: str) -> Explanation:
 
 
 def _namespace(key: str) -> tuple[str, str]:
+    lower = key.lower()
     for prefix, label, meaning in NAMESPACES:
-        if key.startswith(prefix):
+        if lower.startswith(prefix):
             return label, meaning
     return "Other", "No Apple documentation and no known namespace; check the signing identifier."
